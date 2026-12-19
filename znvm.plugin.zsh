@@ -225,6 +225,81 @@ _znvm_install() {
 	fi
 }
 
+_znvm_copy_packages() {
+	if [ $# -lt 1 ] || [ $# -gt 2 ]
+	then
+		echo "Usage: znvm copy-packages FROM [TO]" >&2
+		return 1
+	fi
+
+	local from_version to_version
+	from_version="$(_znvm_resolve_version "$1")"
+
+	if [ -n "$2" ]
+	then
+		to_version="$(_znvm_resolve_version "$2")"
+	else
+		to_version="$(_znvm_extract_version_from_path "$(_znvm_get_version)")"
+	fi
+
+	if [ -z "$to_version" ]
+	then
+		echo "No target version: pass TO or activate a version" >&2
+		return 1
+	fi
+
+	local from_bin to_bin
+	from_bin="$(_znvm_get_install_dir)/$from_version/bin"
+	to_bin="$(_znvm_get_install_dir)/$to_version/bin"
+
+	local v
+	for v in "$from_version:$from_bin" "$to_version:$to_bin"
+	do
+		if [ ! -x "${v#*:}/npm" ]
+		then
+			echo "${v%%:*} not found" >&2
+			return 1
+		fi
+	done
+
+	if [ "$from_version" = "$to_version" ]
+	then
+		echo "FROM and TO are the same version" >&2
+		return 1
+	fi
+
+	# the package dir is the path part after node_modules/ (keeps @scope/name)
+	local -a packages
+	packages=(${(f)"$(PATH="$from_bin:$PATH" npm ls -g --depth=0 --parseable 2>/dev/null \
+		| sed -n 's|.*/lib/node_modules/||p' \
+		| grep -v -x -e npm -e corepack)"})
+
+	if [ ${#packages} -eq 0 ]
+	then
+		echo "No global packages in $from_version"
+		return 0
+	fi
+
+	echo "Installing into $to_version: ${packages[*]}"
+
+	local -a failed copied
+	local pkg
+	for pkg in $packages
+	do
+		if PATH="$to_bin:$PATH" npm install -g "$pkg"
+		then
+			copied+=("$pkg")
+		else
+			failed+=("$pkg")
+		fi
+	done
+
+	echo "Summary: ${#copied} copied, ${#failed} failed"
+	[ ${#copied} -gt 0 ] && printf '  copied: %s\n' "${copied[@]}"
+	[ ${#failed} -gt 0 ] && printf '  failed: %s\n' "${failed[@]}" >&2
+	[ ${#failed} -eq 0 ]
+}
+
 _znvm_get_version() {
 	typeset -Ux PATH path
 
@@ -505,6 +580,7 @@ _znvm_print_help() {
 	echo "$1 ls - List all installed Node.js versions."
 	echo "$1 ls-remote - List all available Node.js versions."
 	echo "$1 rm VERSION - Remove the specified Node.js VERSION. Removes all aliases pointing to the version. If the version is the default version, the latest version will be set as the default."
+	echo "$1 copy-packages FROM [TO] - Install the global npm packages of version FROM into version TO (default: the active version)."
 	echo "$1 which VERSION - Display the version number that would be used if the specified VERSION is not installed."
 	echo "$1 alias NAME VERSION - Create an alias NAME for the specified Node.js VERSION."
 	echo "$1 current - Display the currently activated Node.js version."
@@ -611,6 +687,10 @@ znvm() {
 			;;
 		'install')
 			_znvm_install "$1"
+			return $?
+			;;
+		'copy-packages')
+			_znvm_copy_packages "$@"
 			return $?
 			;;
 		'ls')
